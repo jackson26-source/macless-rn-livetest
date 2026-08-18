@@ -1,0 +1,75 @@
+name: (throwaway) Unsigned build test — proves the RN framework steps
+
+# NOT part of the product. This lives only in a disposable test repo used
+# to live-verify the framework-specific build steps from
+# ios-testflight-react-native.yml (npm install, pod install, xcodebuild
+# archive against a real ios/ folder) on a real GitHub Actions macOS
+# runner, without needing real Apple signing certs. Mirrors the approach
+# simulator-preview.yml uses in the actual product: CODE_SIGNING_ALLOWED=NO
+# / CODE_SIGNING_REQUIRED=NO instead of a real Import signing certificate
+# step.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install JS dependencies
+        run: npm install
+
+      # ---- Same step as the real ios-testflight-react-native.yml:
+      # working-directory: ios, bundle exec pod install falling back to a
+      # bare pod install.
+      - name: Install CocoaPods dependencies
+        working-directory: ios
+        run: bundle exec pod install || pod install
+
+      - name: Confirm workspace exists where the real workflow expects it
+        run: |
+          test -d "ios/HelloWorld.xcworkspace" && echo "FOUND ios/HelloWorld.xcworkspace" || (echo "::error::ios/HelloWorld.xcworkspace not found — pod install didn't produce what the real workflow's IOS_PROJECT_NAME=HelloWorld setting expects" && exit 1)
+
+      # ---- Same xcodebuild archive shape as the real workflow's Archive
+      # step, minus everything signing-related (no keychain import, no
+      # Validate signing setup step) — CODE_SIGNING_ALLOWED=NO /
+      # CODE_SIGNING_REQUIRED=NO instead of CODE_SIGN_STYLE=Manual +
+      # DEVELOPMENT_TEAM + PROVISIONING_PROFILE_SPECIFIER. This proves the
+      # workspace/scheme name and the pod install output are actually
+      # buildable, which is the part specific to this framework variant —
+      # the signing plumbing itself is already proven end-to-end by the
+      # Capacitor workflow's real run.
+      - name: Archive (unsigned)
+        run: |
+          xcodebuild -workspace "ios/HelloWorld.xcworkspace" \
+            -scheme "HelloWorld" \
+            -configuration Release \
+            -archivePath "$RUNNER_TEMP/HelloWorld.xcarchive" \
+            -destination "generic/platform=iOS" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            archive
+
+      - name: Confirm archive was actually produced
+        run: |
+          test -d "$RUNNER_TEMP/HelloWorld.xcarchive" && echo "Archive succeeded: $RUNNER_TEMP/HelloWorld.xcarchive" || (echo "::error::No .xcarchive produced" && exit 1)
+          find "$RUNNER_TEMP/HelloWorld.xcarchive" -name "HelloWorld.app" -maxdepth 4
